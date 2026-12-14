@@ -6,7 +6,9 @@ import {
   KEYWORDS,
   STATEMENT_START_KEYWORDS,
   TYPES_WITH_PARAMS,
+  VALUE_KEYWORDS,
   WITH_OPTION_KEYWORDS,
+  XML_METHODS,
 } from './keywords';
 import {
   CancellationTokenLike,
@@ -21,9 +23,13 @@ import {
 
 export type CaseOption = 'upper' | 'lower' | 'preserve';
 export type KeywordCaseOption = 'upper' | 'lower' | 'preserve';
+export type CommaStyleOption = 'trailing' | 'leading';
+export type CaseStyleOption = 'inline' | 'multiline';
 
 export interface FormatterOptions {
   breakOnKeywords: boolean;
+  caseStyle?: CaseStyleOption;
+  commaStyle?: CommaStyleOption;
   identifierCase: CaseOption;
   indentSize?: number;
   keywordCase: KeywordCaseOption;
@@ -32,6 +38,7 @@ export interface FormatterOptions {
   maxLineLength: number;
   useBrackets: boolean;
   useMaxLineLength: boolean;
+  useTabs?: boolean;
 }
 
 // Re-exports for backwards compatibility
@@ -227,11 +234,20 @@ class SqlFormatter {
     this.currentLineTouched = false;
   }
 
+  private getIndentString(spaces: number): string {
+    if (!this.options.useTabs) {
+      return getIndentSpaces(spaces);
+    }
+    const tabs = Math.floor(spaces / this.indentSize);
+    const rem = spaces % this.indentSize;
+    return '\t'.repeat(tabs) + getIndentSpaces(rem);
+  }
+
   private newLine(indentSpaces?: number): void {
     this.finishLine();
     const targetIndent = indentSpaces ?? this.indent;
     this.currentLineBaseIndent = targetIndent;
-    this.currentLine = getIndentSpaces(targetIndent);
+    this.currentLine = this.getIndentString(targetIndent);
     this.currentLineTouched = false;
   }
 
@@ -256,7 +272,7 @@ class SqlFormatter {
   private lineAt(col: number): void {
     this.finishLine();
     this.currentLineBaseIndent = col;
-    this.currentLine = getIndentSpaces(col);
+    this.currentLine = this.getIndentString(col);
     this.currentLineTouched = false;
   }
 
@@ -281,6 +297,15 @@ class SqlFormatter {
     if (token.value.charCodeAt(0) === 91 || token.value.charCodeAt(0) === 34) return token.value;
     const prev = this.peek(-2);
     const next = this.peek(0);
+    if (prev?.value === '::') {
+      return token.value;
+    }
+    if (prev?.type === 'dot' && next?.type === 'oparen') {
+      if (XML_METHODS.has(token.upper)) {
+        return token.value;
+      }
+      return this.applyIdentifierCasing(token);
+    }
     if ((prev?.type === 'dot' && next?.type !== 'oparen') || next?.type === 'dot') {
       return this.applyIdentifierCasing(token);
     }
@@ -330,13 +355,13 @@ class SqlFormatter {
         this.pushBlankLineIfNeeded();
       }
       this.currentLineBaseIndent = indent;
-      this.currentLine = getIndentSpaces(indent);
+      this.currentLine = this.getIndentString(indent);
       this.currentLineTouched = false;
       this.emitCommentText(token.value);
 
       this.finishLine();
       this.currentLineBaseIndent = indent;
-      this.currentLine = getIndentSpaces(indent);
+      this.currentLine = this.getIndentString(indent);
       this.currentLineTouched = false;
 
       prevWasSingleLine = !isBlockComment;
@@ -354,7 +379,12 @@ class SqlFormatter {
   }
 
   // --- Spacing logic ---
-  private needsSpaceBefore(token: Token, prev: Token | null): boolean {
+  private needsSpaceBefore(
+    token: Token,
+    prev: Token | null,
+    prevPrev: Token | null = null,
+    spaceBeforeIdentifierParens: boolean = false,
+  ): boolean {
     if (!prev) return false;
     if (prev.type === 'oparen') return false;
     if (token.type === 'cparen') return false;
@@ -362,13 +392,38 @@ class SqlFormatter {
     if (prev.type === 'dot' || token.type === 'dot') return false;
     if (token.type === 'semicolon') return false;
 
+    // GOTO label colon (e.g., Done:)
+    if (token.type === 'operator' && token.value === ':' && prev.type === 'word') return false;
+
     // Scope resolution operator :: (no space before or after)
     if (token.value === '::' || prev.value === '::') return false;
 
     // Bitwise NOT ~ (no space between ~ and operand)
     if (prev.value === '~') return false;
 
-    // No space between function/type name and (
+    // Unary + / - (no space between unary sign and operand)
+    if (prev.type === 'operator' && (prev.value === '-' || prev.value === '+')) {
+      const isUnary =
+        !prevPrev ||
+        prevPrev.type === 'oparen' ||
+        prevPrev.type === 'comma' ||
+        prevPrev.type === 'operator' ||
+        prevPrev.type === 'star' ||
+        (prevPrev.type === 'word' &&
+          KEYWORDS.has(prevPrev.upper) &&
+          !VALUE_KEYWORDS.has(prevPrev.upper));
+      if (
+        isUnary &&
+        (token.type === 'number' ||
+          token.type === 'word' ||
+          token.type === 'oparen' ||
+          (token.type === 'operator' && (token.value === '-' || token.value === '+')))
+      ) {
+        return false;
+      }
+    }
+
+    // No space between function/type/method name and (
     if (token.type === 'oparen' && prev.type === 'word') {
       const upper = prev.upper;
       if (
@@ -377,8 +432,18 @@ class SqlFormatter {
         upper === 'OVER' ||
         upper.endsWith('PATH') ||
         upper.endsWith('ROOT')
-      )
+      ) {
         return false;
+      }
+      if (prevPrev?.value === '::') {
+        return false;
+      }
+      if (prevPrev?.type === 'dot' && XML_METHODS.has(upper)) {
+        return false;
+      }
+      if (!spaceBeforeIdentifierParens && !KEYWORDS.has(upper)) {
+        return false;
+      }
     }
 
     return true;
@@ -419,6 +484,23 @@ class SqlFormatter {
     const u = this.upper(offset);
     if (u === 'DECLARE') return true;
     if (u === 'SET' && Boolean(this.peek(offset + 1)?.value.startsWith('@'))) return true;
+    return false;
+  }
+
+  private consumeCommaIfPresent(): boolean {
+    if (this.peek()?.type === 'comma') {
+      this.advance();
+      return true;
+    }
+    if (this.peek()?.type === 'comment') {
+      let offset = 1;
+      while (this.peek(offset)?.type === 'comment') offset++;
+      const tok = this.peek(offset);
+      if (tok?.type === 'comma') {
+        tok.isTombstone = true;
+        return true;
+      }
+    }
     return false;
   }
 
@@ -464,7 +546,7 @@ class SqlFormatter {
       this.peek()?.type === 'semicolon' || this.upper() === 'GO' || this.isStatementStart();
     if (!this.atEnd() && !atTerminator()) {
       this.emit(' ');
-      this.writeInlineUntil(atTerminator);
+      this.writeInlineUntil(atTerminator, true);
     }
     this.emitSemicolonIfPresent();
   }
@@ -523,8 +605,17 @@ class SqlFormatter {
     }
     this.finishLine();
     this.currentLineBaseIndent = this.indent;
-    this.currentLine = getIndentSpaces(this.indent);
+    this.currentLine = this.getIndentString(this.indent);
     this.currentLineTouched = false;
+  }
+
+  private consumeSemicolonsBeforeStatement(): boolean {
+    let sawSemicolon = false;
+    while (this.peek()?.type === 'semicolon') {
+      this.advance();
+      sawSemicolon = true;
+    }
+    return sawSemicolon;
   }
 
   // --- Statement list formatter (synchronous) ---
@@ -538,7 +629,7 @@ class SqlFormatter {
         if (this.isEndKeyword() || u === 'ELSE') break;
       }
 
-      while (this.peek()?.type === 'semicolon') this.advance();
+      const sawSemiBeforeComments = this.consumeSemicolonsBeforeStatement();
       if (this.atEnd()) break;
       if (insideBlock && (this.isEndKeyword() || this.upper() === 'ELSE')) break;
 
@@ -546,11 +637,18 @@ class SqlFormatter {
       this.prepareStatementSpacing(first, prevWasVariable, hasLeadingComments);
 
       this.emitCommentRun(this.indent);
-      while (this.peek()?.type === 'semicolon') this.advance();
+      const sawSemiAfterComments = this.consumeSemicolonsBeforeStatement();
       if (this.atEnd()) break;
       if (insideBlock && (this.isEndKeyword() || this.upper() === 'ELSE')) break;
 
       const isStmtVar = this.isVariableStatement(0);
+      if (
+        (sawSemiBeforeComments || sawSemiAfterComments) &&
+        this.upper() === 'WITH' &&
+        this.isStatementStart()
+      ) {
+        this.emit(';');
+      }
       const posBefore = this.pos;
       this.formatStatement();
       if (this.pos === posBefore && !this.atEnd()) {
@@ -579,7 +677,7 @@ class SqlFormatter {
         if (this.isEndKeyword() || u === 'ELSE') break;
       }
 
-      while (this.peek()?.type === 'semicolon') this.advance();
+      const sawSemiBeforeComments = this.consumeSemicolonsBeforeStatement();
       if (this.atEnd()) break;
       if (insideBlock && (this.isEndKeyword() || this.upper() === 'ELSE')) break;
 
@@ -587,11 +685,18 @@ class SqlFormatter {
       this.prepareStatementSpacing(first, prevWasVariable, hasLeadingComments);
 
       this.emitCommentRun(this.indent);
-      while (this.peek()?.type === 'semicolon') this.advance();
+      const sawSemiAfterComments = this.consumeSemicolonsBeforeStatement();
       if (this.atEnd()) break;
       if (insideBlock && (this.isEndKeyword() || this.upper() === 'ELSE')) break;
 
       const isStmtVar = this.isVariableStatement(0);
+      if (
+        (sawSemiBeforeComments || sawSemiAfterComments) &&
+        this.upper() === 'WITH' &&
+        this.isStatementStart()
+      ) {
+        this.emit(';');
+      }
       const posBefore = this.pos;
       await this.formatStatementAsync();
       if (this.pos === posBefore && !this.atEnd()) {
@@ -756,17 +861,36 @@ class SqlFormatter {
     this.emit(this.advance().value); // (
 
     const colIndent = stmtIndent + this.indentSize;
+    const isLeading = this.options.commaStyle === 'leading';
+    let pendingLeadingComma = false;
+
     while (!this.atEnd() && this.peek()?.type !== 'cparen') {
       if (this.peek()?.type === 'comment') {
         this.emitCommentRun(colIndent);
         if (this.peek()?.type === 'comma') {
           this.advance();
+          if (isLeading) pendingLeadingComma = true;
         }
         continue;
       }
+      if (isLeading && !pendingLeadingComma && this.peek()?.type === 'comma') {
+        this.advance();
+        pendingLeadingComma = true;
+      }
       this.newLine(colIndent);
-      this.writeInlineUntil(() => this.peek()?.type === 'comma' || this.peek()?.type === 'cparen');
-      this.emitCommaIfPresent();
+      if (pendingLeadingComma) {
+        this.emit(', ');
+        pendingLeadingComma = false;
+      }
+      this.writeInlineUntil(
+        () => this.peek()?.type === 'comma' || this.peek()?.type === 'cparen',
+        true,
+      );
+      if (isLeading) {
+        if (this.consumeCommaIfPresent()) pendingLeadingComma = true;
+      } else {
+        this.emitCommaIfPresent();
+      }
     }
 
     this.newLine(stmtIndent);
@@ -844,7 +968,10 @@ class SqlFormatter {
       if (this.upper() === 'TABLE') {
         this.formatCreateTableBody();
       } else {
-        this.writeInlineUntil(() => this.isStatementStart() || this.peek()?.type === 'semicolon');
+        this.writeInlineUntil(
+          () => this.isStatementStart() || this.peek()?.type === 'semicolon',
+          true,
+        );
         this.emitSemicolonIfPresent();
       }
       return;
@@ -880,7 +1007,10 @@ class SqlFormatter {
     this.emitToken(this.advance()); // DROP or DROP TABLE IF EXISTS (merged)
     if (!this.atEnd() && !this.isStatementStart() && this.peek()?.type !== 'semicolon') {
       this.emit(' ');
-      this.writeInlineUntil(() => this.isStatementStart() || this.peek()?.type === 'semicolon');
+      this.writeInlineUntil(
+        () => this.isStatementStart() || this.peek()?.type === 'semicolon',
+        true,
+      );
     }
     this.emitSemicolonIfPresent();
   }
@@ -950,6 +1080,7 @@ class SqlFormatter {
         this.isWordAt(0, 'SELECT', 'EXEC', 'EXECUTE') ||
         this.isStatementStart() ||
         this.peek()?.type === 'semicolon',
+      true,
     );
 
     if (this.peek()?.type === 'comment') {
@@ -985,6 +1116,8 @@ class SqlFormatter {
 
   private formatValuesRows(stmtIndent: number): void {
     const rowIndent = stmtIndent + this.indentSize;
+    const isLeading = this.options.commaStyle === 'leading';
+    let pendingLeadingComma = false;
 
     while (!this.atEnd()) {
       if (this.isStatementStart() || this.isEndKeyword() || this.isClauseKeyword()) break;
@@ -1007,14 +1140,24 @@ class SqlFormatter {
         this.emitCommentRun(rowIndent);
         if (this.peek()?.type === 'comma') {
           this.advance();
+          if (isLeading) pendingLeadingComma = true;
         }
         continue;
+      }
+
+      if (isLeading && !pendingLeadingComma && this.peek()?.type === 'comma') {
+        this.advance();
+        pendingLeadingComma = true;
       }
 
       if (this.isStatementStart() || this.isEndKeyword() || this.isClauseKeyword()) break;
       if (this.peek()?.type === 'semicolon' || this.peek()?.type === 'cparen') break;
 
       this.newLine(rowIndent);
+      if (pendingLeadingComma) {
+        this.emit(', ');
+        pendingLeadingComma = false;
+      }
       this.writeInlineUntil(() => {
         if (this.peek()?.type === 'comma') return true;
         if (this.peek()?.type === 'semicolon') return true;
@@ -1025,7 +1168,12 @@ class SqlFormatter {
         return false;
       });
 
-      if (this.emitCommaIfPresent()) {
+      if (isLeading) {
+        if (this.consumeCommaIfPresent()) {
+          pendingLeadingComma = true;
+          continue;
+        }
+      } else if (this.emitCommaIfPresent()) {
         continue;
       }
 
@@ -1050,6 +1198,44 @@ class SqlFormatter {
   }
 
   // --- UPDATE ---
+  private hasTopLevelCommaInSet(): boolean {
+    let offset = 0;
+    let parenDepth = 0;
+    let caseDepth = 0;
+    while (true) {
+      const tok = this.peek(offset);
+      if (!tok) break;
+      if (tok.type === 'comment') {
+        offset++;
+        continue;
+      }
+      if (parenDepth === 0 && caseDepth === 0) {
+        if (
+          tok.type === 'semicolon' ||
+          this.isClauseKeywordAt(offset) ||
+          this.isStatementStartAt(offset) ||
+          this.isEndKeywordAt(offset)
+        ) {
+          break;
+        }
+        if (tok.type === 'comma') {
+          return true;
+        }
+      }
+      if (tok.type === 'oparen') {
+        parenDepth++;
+      } else if (tok.type === 'cparen') {
+        if (parenDepth > 0) parenDepth--;
+        else break;
+      } else if (tok.type === 'word') {
+        if (tok.upper === 'CASE') caseDepth++;
+        else if (tok.upper === 'END' && caseDepth > 0) caseDepth--;
+      }
+      offset++;
+    }
+    return false;
+  }
+
   private formatUpdate(): void {
     const stmtIndent = this.indent;
     this.emitToken(this.advance()); // UPDATE
@@ -1072,15 +1258,82 @@ class SqlFormatter {
     if (this.upper() === 'SET') {
       this.newLine(stmtIndent);
       this.emitToken(this.advance()); // SET
-      this.emit(' ');
-      this.writeSetClause(stmtIndent);
+      if (this.hasTopLevelCommaInSet()) {
+        this.writeMultiSetClause(stmtIndent);
+      } else {
+        this.emit(' ');
+        this.writeSetClause(stmtIndent);
+      }
     }
 
     this.formatOptionalClauses(stmtIndent);
   }
 
+  private writeMultiSetClause(stmtIndent: number): void {
+    const assignIndent = stmtIndent + this.indentSize;
+    const isLeading = this.options.commaStyle === 'leading';
+    let pendingLeadingComma = false;
+
+    while (!this.atEnd()) {
+      if (this.isClauseKeyword() || this.isStatementStart() || this.isEndKeyword()) break;
+      if (this.peek()?.type === 'semicolon' || this.peek()?.type === 'cparen') break;
+
+      if (this.peek()?.type === 'comment') {
+        let offset = 1;
+        while (this.peek(offset)?.type === 'comment') offset++;
+        const tok = this.peek(offset);
+        const endsSet =
+          !tok ||
+          tok.type === 'semicolon' ||
+          tok.type === 'cparen' ||
+          this.isClauseKeywordAt(offset) ||
+          this.isStatementStartAt(offset) ||
+          this.isEndKeywordAt(offset);
+        if (endsSet) break;
+        this.emitCommentRun(assignIndent);
+        if (this.peek()?.type === 'comma') {
+          this.advance();
+          if (isLeading) pendingLeadingComma = true;
+        }
+        continue;
+      }
+
+      if (isLeading && !pendingLeadingComma && this.peek()?.type === 'comma') {
+        this.advance();
+        pendingLeadingComma = true;
+      }
+
+      this.newLine(assignIndent);
+      if (pendingLeadingComma) {
+        this.emit(', ');
+        pendingLeadingComma = false;
+      }
+
+      this.writeInlineUntil(
+        () =>
+          this.peek()?.type === 'comma' ||
+          this.isClauseKeyword() ||
+          this.isStatementStart() ||
+          this.isEndKeyword() ||
+          this.peek()?.type === 'cparen' ||
+          this.peek()?.type === 'semicolon',
+      );
+
+      if (isLeading) {
+        if (this.consumeCommaIfPresent()) {
+          pendingLeadingComma = true;
+          continue;
+        }
+      } else if (this.emitCommaIfPresent()) {
+        continue;
+      }
+      break;
+    }
+  }
+
   private writeSetClause(stmtIndent: number): void {
     let prevToken: Token | null = null;
+    let prevPrevToken: Token | null = null;
     while (!this.atEnd()) {
       if (this.isClauseKeyword() || this.isStatementStart() || this.peek()?.type === 'semicolon') {
         break;
@@ -1101,31 +1354,39 @@ class SqlFormatter {
           break;
         }
         this.emitCommentRun(stmtIndent);
+        prevPrevToken = null;
         prevToken = null;
         continue;
       }
 
       if (token.type === 'word' && token.upper === 'CASE') {
-        if (this.needsSpaceBefore(token, prevToken)) this.emit(' ');
-        this.formatCaseExpression(stmtIndent);
-        prevToken = null;
+        if (this.needsSpaceBefore(token, prevToken, prevPrevToken)) this.emit(' ');
+        if (this.options.caseStyle === 'multiline') {
+          this.formatMultilineCase();
+        } else {
+          this.writeInlineCase();
+        }
+        prevPrevToken = null;
+        prevToken = makeToken('word', 'END');
         continue;
       }
 
       if (token.type === 'oparen') {
-        if (this.needsSpaceBefore(token, prevToken)) this.emit(' ');
+        if (this.needsSpaceBefore(token, prevToken, prevPrevToken)) this.emit(' ');
         if (this.isSubqueryStart()) {
           this.writeSubquery();
         } else {
           this.writeInlineParens();
         }
+        prevPrevToken = prevToken;
         prevToken = makeToken('cparen', ')');
         continue;
       }
 
       this.advance();
-      if (this.needsSpaceBefore(token, prevToken)) this.emit(' ');
+      if (this.needsSpaceBefore(token, prevToken, prevPrevToken)) this.emit(' ');
       this.emitToken(token);
+      prevPrevToken = prevToken;
       prevToken = token;
     }
   }
@@ -1193,8 +1454,8 @@ class SqlFormatter {
       this.newLine(onIndent);
       this.emitToken(this.advance()); // ON
       this.emit(' ');
-      const stopCondition = () =>
-        (this.options.breakOnKeywords && this.isAndOr()) ||
+      const stopCondition = (inBetween: boolean = false) =>
+        (this.options.breakOnKeywords && !inBetween && this.isAndOr()) ||
         this.upper().startsWith('WHEN') ||
         this.isStatementStart() ||
         this.peek()?.type === 'semicolon';
@@ -1287,6 +1548,7 @@ class SqlFormatter {
               this.upper() === 'OUTPUT' ||
               this.peek()?.type === 'semicolon' ||
               this.isStatementStart(),
+            true,
           );
           if (this.upper() === 'VALUES') {
             this.newLine(actionIndent);
@@ -1382,7 +1644,9 @@ class SqlFormatter {
 
   private formatSelectColumns(stmtIndent: number): void {
     const colIndent = stmtIndent + this.indentSize;
+    const isLeading = this.options.commaStyle === 'leading';
     let firstCol = true;
+    let pendingLeadingComma = false;
 
     while (!this.atEnd()) {
       if (this.isClauseKeyword() || this.isStatementStart()) break;
@@ -1392,6 +1656,7 @@ class SqlFormatter {
 
       if (!firstCol && this.peek()?.type === 'comma') {
         this.advance();
+        if (isLeading) pendingLeadingComma = true;
       }
 
       if (this.peek()?.type === 'comment') {
@@ -1412,12 +1677,17 @@ class SqlFormatter {
         this.emitCommentRun(colIndent);
         if (this.peek()?.type === 'comma') {
           this.advance();
+          if (isLeading) pendingLeadingComma = true;
         }
         firstCol = false;
         continue;
       }
 
       this.newLine(colIndent);
+      if (pendingLeadingComma) {
+        this.emit(', ');
+        pendingLeadingComma = false;
+      }
       this.writeInlineUntil(() => {
         if (this.peek()?.type === 'comma') return true;
         if (this.peek()?.type === 'cparen') return true;
@@ -1429,7 +1699,13 @@ class SqlFormatter {
         return false;
       });
 
-      if (this.emitCommaIfPresent()) {
+      if (isLeading) {
+        if (this.consumeCommaIfPresent()) {
+          pendingLeadingComma = true;
+          firstCol = false;
+          continue;
+        }
+      } else if (this.emitCommaIfPresent()) {
         firstCol = false;
         continue;
       }
@@ -1603,15 +1879,19 @@ class SqlFormatter {
       }
 
       if (u === 'FROM') {
+        const isLeading = this.options.commaStyle === 'leading';
         this.newLine(stmtIndent);
         this.emitToken(this.advance()); // FROM
         this.emit(' ');
         this.writeTableRef(true);
-        while (this.emitCommaIfPresent()) {
+        while (isLeading ? this.consumeCommaIfPresent() : this.emitCommaIfPresent()) {
           if (this.peek()?.type === 'comment') {
             this.emitCommentRun(stmtIndent + this.indentSize);
           }
           this.newLine(stmtIndent + this.indentSize);
+          if (isLeading) {
+            this.emit(', ');
+          }
           this.writeTableRef(true);
         }
         continue;
@@ -1627,8 +1907,8 @@ class SqlFormatter {
         this.newLine(onIndent);
         this.emitToken(this.advance()); // ON
         this.emit(' ');
-        const stopCondition = () =>
-          (this.options.breakOnKeywords && this.isAndOr()) || clauseStop();
+        const stopCondition = (inBetween: boolean = false) =>
+          (this.options.breakOnKeywords && !inBetween && this.isAndOr()) || clauseStop();
 
         this.writeInlineUntil(stopCondition);
 
@@ -1676,10 +1956,7 @@ class SqlFormatter {
       }
 
       if (u === 'HAVING') {
-        this.newLine(stmtIndent);
-        this.emitToken(this.advance()); // HAVING
-        this.emit(' ');
-        this.writeInlineUntil(clauseStop);
+        this.formatHavingClause(stmtIndent);
         continue;
       }
 
@@ -1820,8 +2097,8 @@ class SqlFormatter {
       this.emitToken(this.advance()); // ON
       this.emit(' ');
 
-      const stopCondition = () =>
-        (this.options.breakOnKeywords && this.isAndOr()) ||
+      const stopCondition = (inBetween: boolean = false) =>
+        (this.options.breakOnKeywords && !inBetween && this.isAndOr()) ||
         this.isClauseKeyword() ||
         this.isStatementStart() ||
         this.peek()?.type === 'cparen' ||
@@ -1857,8 +2134,8 @@ class SqlFormatter {
     this.emitToken(this.advance()); // WHERE
     this.emit(' ');
 
-    const stopCondition = () =>
-      (this.options.breakOnKeywords && this.isAndOr()) ||
+    const stopCondition = (inBetween: boolean = false) =>
+      (this.options.breakOnKeywords && !inBetween && this.isAndOr()) ||
       this.isClauseKeyword() ||
       this.isStatementStart() ||
       this.peek()?.type === 'cparen' ||
@@ -1888,34 +2165,78 @@ class SqlFormatter {
     }
   }
 
-  // --- CASE expression ---
-  private formatCaseExpression(lineIndent: number): void {
-    const caseCol = this.currentLine.length;
+  // --- HAVING clause ---
+  private formatHavingClause(stmtIndent: number): void {
+    this.newLine(stmtIndent);
+    this.emitToken(this.advance()); // HAVING
+    this.emit(' ');
+
+    const stopCondition = (inBetween: boolean = false) =>
+      (this.options.breakOnKeywords && !inBetween && this.isAndOr()) ||
+      this.isClauseKeyword() ||
+      this.isStatementStart() ||
+      this.peek()?.type === 'cparen' ||
+      this.peek()?.type === 'semicolon';
+
+    this.writeInlineUntil(stopCondition);
+
+    while (!this.atEnd() && this.options.breakOnKeywords) {
+      if (this.peek()?.type === 'comment') {
+        let offset = 1;
+        while (this.peek(offset)?.type === 'comment') offset++;
+        const nextUpper = this.upper(offset);
+        if (nextUpper === 'AND' || nextUpper === 'OR') {
+          const alignIndent = nextUpper === 'AND' ? stmtIndent + 3 : stmtIndent + 4;
+          this.emitCommentRun(alignIndent);
+        } else {
+          break;
+        }
+      }
+      if (!this.isAndOr()) break;
+      const kw = this.upper();
+      const alignIndent = kw === 'AND' ? stmtIndent + 3 : stmtIndent + 4;
+      this.newLine(alignIndent);
+      this.emitToken(this.advance()); // AND or OR
+      this.emit(' ');
+      this.writeInlineUntil(stopCondition);
+    }
+  }
+
+  // --- CASE expression (multiline) ---
+  private formatMultilineCase(): void {
+    const baseIndent = this.currentLineBaseIndent;
+    const whenIndent = baseIndent + this.indentSize;
     this.emitToken(this.advance()); // CASE
 
     if (!this.isWordAt(0, 'WHEN', 'ELSE', 'END')) {
-      this.emit(' ');
+      if (this.peek()?.type !== 'comment') {
+        this.emit(' ');
+      }
       this.writeInlineUntil(() => this.isWordAt(0, 'WHEN', 'ELSE', 'END'));
     }
 
     while (!this.atEnd()) {
       if (this.peek()?.type === 'comment') {
-        this.emitCommentRun(caseCol);
+        let offset = 1;
+        while (this.peek(offset)?.type === 'comment') offset++;
+        const nextU = this.upper(offset);
+        this.emitCommentRun(nextU === 'END' ? baseIndent : whenIndent);
         continue;
       }
 
       const u = this.upper();
-
       if (u === 'WHEN' || u === 'ELSE') {
-        this.lineAt(caseCol);
+        this.newLine(whenIndent);
         this.emitToken(this.advance()); // WHEN or ELSE
-        this.emit(' ');
-        this.writeInlineUntil(() => this.isWordAt(0, 'WHEN', 'ELSE', 'END'));
+        if (!this.isWordAt(0, 'WHEN', 'ELSE', 'END')) {
+          this.emit(' ');
+          this.writeInlineUntil(() => this.isWordAt(0, 'WHEN', 'ELSE', 'END'));
+        }
         continue;
       }
 
       if (u === 'END') {
-        this.lineAt(lineIndent + this.indentSize);
+        this.newLine(baseIndent);
         this.emitToken(this.advance()); // END
         break;
       }
@@ -2284,7 +2605,7 @@ class SqlFormatter {
           return true;
         }
         return false;
-      });
+      }, true);
     }
     this.emitSemicolonIfPresent();
   }
@@ -2293,9 +2614,15 @@ class SqlFormatter {
   private formatGenericLine(): void {
     if (this.atEnd()) return;
     this.emitToken(this.advance());
+    if (this.peek()?.type === 'operator' && this.peek()?.value === ':') {
+      this.emit(this.advance().value);
+    }
     if (!this.atEnd() && !this.isStatementStart() && this.peek()?.type !== 'semicolon') {
       this.emit(' ');
-      this.writeInlineUntil(() => this.isStatementStart() || this.peek()?.type === 'semicolon');
+      this.writeInlineUntil(
+        () => this.isStatementStart() || this.peek()?.type === 'semicolon',
+        true,
+      );
     }
     this.emitSemicolonIfPresent();
   }
@@ -2380,10 +2707,15 @@ class SqlFormatter {
   }
 
   // --- Inline expression writing ---
-  private writeInlineUntil(stop: () => boolean): void {
+  private writeInlineUntil(
+    stop: (inBetween: boolean) => boolean,
+    spaceBeforeIdentifierParens: boolean = false,
+  ): void {
     let prevToken: Token | null = null;
+    let prevPrevToken: Token | null = null;
+    let inBetween = false;
 
-    while (!this.atEnd() && !stop()) {
+    while (!this.atEnd() && !stop(inBetween)) {
       const token = this.peek()!;
 
       if (token.type === 'comment') {
@@ -2401,31 +2733,52 @@ class SqlFormatter {
           break;
         }
         this.emitCommentRun(this.currentLineBaseIndent);
+        prevPrevToken = null;
         prevToken = null;
         continue;
       }
 
       if (token.type === 'oparen') {
-        if (this.needsSpaceBefore(token, prevToken)) this.emit(' ');
+        if (this.needsSpaceBefore(token, prevToken, prevPrevToken, spaceBeforeIdentifierParens)) {
+          this.emit(' ');
+        }
         if (this.isSubqueryStart()) {
           this.writeSubquery();
         } else {
           this.writeInlineParens();
         }
+        prevPrevToken = prevToken;
         prevToken = makeToken('cparen', ')');
         continue;
       }
 
       if (token.type === 'word' && token.upper === 'CASE') {
-        if (this.needsSpaceBefore(token, prevToken)) this.emit(' ');
-        this.writeInlineCase();
+        if (this.needsSpaceBefore(token, prevToken, prevPrevToken, spaceBeforeIdentifierParens)) {
+          this.emit(' ');
+        }
+        if (this.options.caseStyle === 'multiline') {
+          this.formatMultilineCase();
+        } else {
+          this.writeInlineCase();
+        }
+        prevPrevToken = null;
         prevToken = makeToken('word', 'END');
         continue;
       }
 
       this.advance();
-      if (this.needsSpaceBefore(token, prevToken)) this.emit(' ');
+      if (token.type === 'word') {
+        if (token.upper === 'BETWEEN' || token.upper === 'NOT BETWEEN') {
+          inBetween = true;
+        } else if (inBetween && token.upper === 'AND') {
+          inBetween = false;
+        }
+      }
+      if (this.needsSpaceBefore(token, prevToken, prevPrevToken, spaceBeforeIdentifierParens)) {
+        this.emit(' ');
+      }
       this.emitToken(token);
+      prevPrevToken = prevToken;
       prevToken = token;
     }
   }
@@ -2434,6 +2787,7 @@ class SqlFormatter {
     this.emitToken(this.advance()); // CASE
     let depth = 1;
     let prevToken: Token | null = makeToken('word', 'CASE');
+    let prevPrevToken: Token | null = null;
 
     while (!this.atEnd() && depth > 0) {
       const token = this.peek()!;
@@ -2443,38 +2797,41 @@ class SqlFormatter {
         if (upper === 'CASE') depth++;
         if (upper === 'END' && --depth === 0) {
           this.advance();
-          if (this.needsSpaceBefore(token, prevToken)) this.emit(' ');
+          if (this.needsSpaceBefore(token, prevToken, prevPrevToken)) this.emit(' ');
           this.emitToken(token);
           break;
         }
       }
 
       if (token.type === 'oparen') {
-        if (this.needsSpaceBefore(token, prevToken)) this.emit(' ');
+        if (this.needsSpaceBefore(token, prevToken, prevPrevToken)) this.emit(' ');
         if (this.isSubqueryStart()) {
           this.writeSubquery();
         } else {
           this.writeInlineParens();
         }
+        prevPrevToken = prevToken;
         prevToken = makeToken('cparen', ')');
         continue;
       }
 
       if (token.type === 'comment') {
         this.emitCommentRun(this.currentLineBaseIndent + this.indentSize);
+        prevPrevToken = null;
         prevToken = null;
         continue;
       }
 
       this.advance();
-      if (this.needsSpaceBefore(token, prevToken)) this.emit(' ');
+      if (this.needsSpaceBefore(token, prevToken, prevPrevToken)) this.emit(' ');
       this.emitToken(token);
+      prevPrevToken = prevToken;
       prevToken = token;
     }
   }
 
   private writeSubquery(): void {
-    const baseIndent = this.currentLine.length - this.currentLine.trimStart().length;
+    const baseIndent = this.currentLineBaseIndent;
     this.emit('(');
     this.advance(); // consume (
     const subIndent = baseIndent + this.indentSize;
@@ -2505,20 +2862,35 @@ class SqlFormatter {
 
     let depth = 1;
     let prevToken: Token | null = makeToken('oparen', '(');
+    let prevPrevToken: Token | null = null;
 
     while (!this.atEnd() && depth > 0) {
       const token = this.peek()!;
 
       if (token.type === 'comment') {
         this.emitCommentRun(this.currentLineBaseIndent + this.indentSize);
+        prevPrevToken = null;
         prevToken = null;
         continue;
       }
 
       if (token.type === 'oparen' && this.isSubqueryStart()) {
-        if (this.needsSpaceBefore(token, prevToken)) this.emit(' ');
+        if (this.needsSpaceBefore(token, prevToken, prevPrevToken)) this.emit(' ');
         this.writeSubquery();
+        prevPrevToken = prevToken;
         prevToken = makeToken('cparen', ')');
+        continue;
+      }
+
+      if (
+        token.type === 'word' &&
+        token.upper === 'CASE' &&
+        this.options.caseStyle === 'multiline'
+      ) {
+        if (this.needsSpaceBefore(token, prevToken, prevPrevToken)) this.emit(' ');
+        this.formatMultilineCase();
+        prevPrevToken = null;
+        prevToken = makeToken('word', 'END');
         continue;
       }
 
@@ -2533,11 +2905,110 @@ class SqlFormatter {
       }
 
       this.advance();
-      if (this.needsSpaceBefore(token, prevToken)) this.emit(' ');
+      if (this.needsSpaceBefore(token, prevToken, prevPrevToken)) this.emit(' ');
       this.emitToken(token);
+      prevPrevToken = prevToken;
       prevToken = token;
     }
   }
+}
+
+const DISABLE_DIRECTIVE_RE = /tsql-formatter-disable(?!-)/i;
+const ENABLE_DIRECTIVE_RE = /tsql-formatter-enable(?!-)/i;
+
+interface SegmentPart {
+  kind: 'format' | 'raw';
+  text: string;
+}
+
+function collectDisabledSpans(
+  normalized: string,
+  tokens: Token[],
+): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  let disabled = false;
+  let spanStart = 0;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.type !== 'comment' || tok.start === undefined || tok.end === undefined) {
+      continue;
+    }
+    if (!disabled && DISABLE_DIRECTIVE_RE.test(tok.value)) {
+      spanStart = normalized.lastIndexOf('\n', tok.start - 1) + 1;
+      disabled = true;
+    } else if (disabled && ENABLE_DIRECTIVE_RE.test(tok.value)) {
+      const lineEndIdx = normalized.indexOf('\n', tok.end);
+      const lineEnd = lineEndIdx === -1 ? normalized.length : lineEndIdx;
+      spans.push({ start: spanStart, end: lineEnd });
+      disabled = false;
+    }
+  }
+
+  if (disabled) {
+    spans.push({ start: spanStart, end: normalized.length });
+  }
+
+  return spans;
+}
+
+function splitIgnoreDirectiveSegments(
+  normalized: string,
+  spans: Array<{ start: number; end: number }>,
+): SegmentPart[] {
+  const parts: SegmentPart[] = [];
+  let cursor = 0;
+
+  for (const span of spans) {
+    if (span.start > cursor) {
+      const seg = normalized.slice(cursor, span.start);
+      if (seg.trim().length > 0) {
+        parts.push({ kind: 'format', text: seg });
+      }
+    }
+    const raw = normalized.slice(span.start, span.end).replace(/\n+$/, '');
+    if (raw.length > 0) {
+      parts.push({ kind: 'raw', text: raw });
+    }
+    cursor = span.end;
+    if (cursor < normalized.length && normalized[cursor] === '\n') {
+      cursor++;
+    }
+  }
+
+  if (cursor < normalized.length) {
+    const tail = normalized.slice(cursor);
+    if (tail.trim().length > 0) {
+      parts.push({ kind: 'format', text: tail });
+    }
+  }
+
+  return parts;
+}
+
+function joinFormattedParts(parts: SegmentPart[]): string {
+  let out = '';
+  let prevWasIndentedRaw = false;
+
+  for (const part of parts) {
+    const text = part.text.replace(/\n+$/, '');
+    if (!text) continue;
+
+    const isIndentedRaw = part.kind === 'raw' && /^[ \t]/.test(text);
+    if (out.length > 0) {
+      out += isIndentedRaw || prevWasIndentedRaw ? '\n' : '\n\n';
+    }
+    out += text;
+    prevWasIndentedRaw = isIndentedRaw;
+  }
+
+  return out.length > 0 ? out + '\n' : '';
+}
+
+function formatTokensSync(tokens: Token[], options: FormatterOptions): string {
+  const merged = mergeMultiWordKeywords(tokens);
+  const formatter = new SqlFormatter(merged, options);
+  return formatter.format();
 }
 
 export function formatTsql(input: string, options: FormatterOptions): string {
@@ -2547,9 +3018,38 @@ export function formatTsql(input: string, options: FormatterOptions): string {
 
   const normalized = input.indexOf('\r') !== -1 ? input.replace(/\r\n?/g, '\n') : input;
   const rawTokens = tokenize(normalized);
-  const tokens = mergeMultiWordKeywords(rawTokens);
-  const formatter = new SqlFormatter(tokens, options);
-  return formatter.format();
+
+  if (DISABLE_DIRECTIVE_RE.test(normalized)) {
+    const spans = collectDisabledSpans(normalized, rawTokens);
+    if (spans.length > 0) {
+      const parts = splitIgnoreDirectiveSegments(normalized, spans);
+      const rendered: SegmentPart[] = parts.map((part) => {
+        if (part.kind === 'raw') return part;
+        const partTokens = tokenize(part.text);
+        return { kind: 'format', text: formatTokensSync(partTokens, options) };
+      });
+      return joinFormattedParts(rendered);
+    }
+  }
+
+  return formatTokensSync(rawTokens, options);
+}
+
+async function formatTokensAsync(
+  tokens: Token[],
+  options: FormatterOptions,
+  cancellationToken?: CancellationTokenLike,
+): Promise<string | null> {
+  const merged = await mergeMultiWordKeywordsAsync(tokens, cancellationToken);
+  if (cancellationToken?.isCancellationRequested) {
+    return null;
+  }
+  const formatter = new SqlFormatter(merged, options, cancellationToken, true);
+  const result = await formatter.formatAsync();
+  if (cancellationToken?.isCancellationRequested) {
+    return null;
+  }
+  return result;
 }
 
 export async function formatTsqlAsync(
@@ -2575,15 +3075,30 @@ export async function formatTsqlAsync(
     return input;
   }
 
-  const tokens = await mergeMultiWordKeywordsAsync(rawTokens, cancellationToken);
-  if (cancellationToken?.isCancellationRequested) {
-    return input;
+  if (DISABLE_DIRECTIVE_RE.test(normalized)) {
+    const spans = collectDisabledSpans(normalized, rawTokens);
+    if (spans.length > 0) {
+      const parts = splitIgnoreDirectiveSegments(normalized, spans);
+      const rendered: SegmentPart[] = [];
+      for (const part of parts) {
+        if (part.kind === 'raw') {
+          rendered.push(part);
+          continue;
+        }
+        const partTokens = await tokenizeAsync(part.text, cancellationToken);
+        if (cancellationToken?.isCancellationRequested) {
+          return input;
+        }
+        const formattedPart = await formatTokensAsync(partTokens, options, cancellationToken);
+        if (formattedPart === null) {
+          return input;
+        }
+        rendered.push({ kind: 'format', text: formattedPart });
+      }
+      return joinFormattedParts(rendered);
+    }
   }
 
-  const formatter = new SqlFormatter(tokens, options, cancellationToken, true);
-  const result = await formatter.formatAsync();
-  if (cancellationToken?.isCancellationRequested) {
-    return input;
-  }
-  return result;
+  const result = await formatTokensAsync(rawTokens, options, cancellationToken);
+  return result === null ? input : result;
 }

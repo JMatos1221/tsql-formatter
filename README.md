@@ -1,116 +1,73 @@
-# <img src="icon.png" alt="Clean T-SQL Formatter Icon" width="42" height="42" align="top" /> Clean T-SQL Formatter
+# Clean T-SQL Formatter
 
-A high-performance Visual Studio Code extension for formatting Microsoft T-SQL (Transact-SQL) code consistently and cleanly.
+A fast, reliable Visual Studio Code formatter for **Microsoft T-SQL (Transact-SQL)** — designed to turn messy scripts, stored procedures, and queries into clean, consistent, readable SQL without getting in your way.
 
-## Latest Changes
+## Quick Preview
 
-### T-SQL Use Case Enhancements
+**Before:**
 
-- **`SELECT ... INTO #TargetTable`**: Formatted with `INTO` on its own line beneath column lists.
-- **`TOP (n) PERCENT WITH TIES`**: Complete support for expressions, percentage, and tie-breaking across `SELECT`, `INSERT`, `UPDATE`, and `DELETE`.
-- **DML `TOP`**: Clean formatting for `UPDATE TOP (n)` and `DELETE TOP (n)` without statement fragmentation.
-- **CTE Column Lists**: Formats `WITH cte (col1, col2) AS (SELECT ...)` cleanly with inline column projections.
-- **Cursors & Table Variables**: First-class formatting for `DECLARE cur CURSOR ... FOR SELECT` and `DECLARE @tbl TABLE (...)` / `DECLARE [@tbl] TABLE (...)`.
-- **DML `OUTPUT ... INTO`**: Formatted on dedicated indented lines across `INSERT`, `UPDATE`, `DELETE`, and `MERGE`.
-- **Multi-Condition Joins**: Activated `breakOnKeywords` to format `AND` / `OR` continuation lines indented beneath `ON`.
-- **Modern T-SQL**: Full casing support for `APPROX_PERCENTILE_CONT`, `APPROX_PERCENTILE_DISC`, `GREATEST`, `LEAST`, `DATETRUNC`, and `GENERATE_SERIES`.
+```sql
+select u.id, u.first_name || ' ' || u.last_name as full_name, dbo.CalcTax(o.total, -1) as tax, u.profile.value('(/p/tier)[1]', 'varchar(20)') as tier from dbo.users u inner join dbo.orders o on u.id = o.user_id and o.status = 'paid' where u.is_active = 1 and o.created_at between '2026-01-01' and '2026-12-31' order by u.id desc;
+```
 
-### Performance Optimizations
+**After (`keywordCase: "upper"`):**
 
-- **Zero-Copy Token Lookahead**: Replaced $O(N)$ array splices with in-place token tombstoning, eliminating $O(N^2)$ overhead on large SQL files.
-- **Greedy Longest-Match Multi-Word Tokenization**: Rapid trie-based multi-word keyword recognition without backtracking.
-
-### New Settings
-
-- **`tsqlFormatter.indentSize`**: Customizable indentation scale (1 to 8 spaces, default: `4`). Inherits VS Code editor tab size when omitted.
-- **`tsqlFormatter.breakOnKeywords`**: Now actively controls multi-condition join formatting (`AND` / `OR` lines under `ON`).
-
----
-
-- [Clean T-SQL Formatter](#-clean-t-sql-formatter)
-  - [Latest Changes](#latest-changes)
-    - [T-SQL Use Case Enhancements](#t-sql-use-case-enhancements)
-    - [Performance Optimizations](#performance-optimizations)
-    - [New Settings](#new-settings)
-  - [Install](#install)
-  - [Features](#features)
-  - [Comment Formatting Rules](#comment-formatting-rules)
-  - [Format SQL](#format-sql)
-    - [Format a Document](#format-a-document)
-    - [Format a Selection](#format-a-selection)
-  - [Settings](#settings)
-  - [Examples](#examples)
-    - [Basic Query](#basic-query)
-    - [`SELECT ... INTO` \& `TOP (n) PERCENT WITH TIES`](#select--into--top-n-percent-with-ties)
-    - [Multi-Row `INSERT ... VALUES` \& Table Value Constructors](#multi-row-insert--values--table-value-constructors)
-    - [DML Statements with `OUTPUT ... INTO`](#dml-statements-with-output--into)
-    - [Table Variables, Cursors \& CTE Column Projections](#table-variables-cursors--cte-column-projections)
-    - [Multi-Condition Joins](#multi-condition-joins)
-    - [Subqueries, CTEs \& Table-Valued Functions](#subqueries-ctes--table-valued-functions)
-    - [MERGE Statement](#merge-statement)
-    - [Comment Formatting](#comment-formatting)
-    - [Modern DDL \& Indexes](#modern-ddl--indexes)
-    - [Transactions \& Stored Procedures](#transactions--stored-procedures)
-  - [Troubleshooting](#troubleshooting)
-  - [Development \& Contributing](#development--contributing)
-  - [License](#license)
+```sql
+SELECT
+    u.id,
+    u.first_name || ' ' || u.last_name AS full_name,
+    dbo.CalcTax(o.total, -1) AS tax,
+    u.profile.value('(/p/tier)[1]', 'varchar(20)') AS tier
+FROM dbo.users u
+INNER JOIN dbo.orders o
+    ON u.id = o.user_id
+    AND o.status = 'paid'
+WHERE u.is_active = 1
+  AND o.created_at BETWEEN '2026-01-01' AND '2026-12-31'
+ORDER BY u.id DESC;
+```
 
 ---
 
-## Install
+## Contents
 
-Install **Clean T-SQL Formatter** from the Visual Studio Code Extensions view:
+- [Install & Usage](#install--usage)
+  - [Format a Document](#format-a-document)
+  - [Format a Selection](#format-a-selection)
+- [Features](#features)
+- [Examples (Before & After)](#examples-before--after)
+  - [1. `SELECT ... INTO` & `TOP (n) PERCENT WITH TIES`](#1-select--into--top-n-percent-with-ties)
+  - [2. Multi-Row `INSERT ... VALUES` & Table Value Constructors](#2-multi-row-insert--values--table-value-constructors)
+  - [3. Multi-Column `UPDATE ... SET`, `BETWEEN ... AND ...` & `HAVING`](#3-multi-column-update--set-between--and---having)
+  - [4. DML Statements with `OUTPUT ... INTO`](#4-dml-statements-with-output--into)
+  - [5. CTEs (`;WITH`), Subqueries & Table-Valued Functions](#5-ctes-with-subqueries--table-valued-functions)
+  - [6. Table Variables & Cursors](#6-table-variables--cursors)
+  - [7. `MERGE` Statements](#7-merge-statements)
+  - [8. Leading Commas & Multi-Line `CASE`](#8-leading-commas--multi-line-case)
+  - [9. Bracketed Identifiers](#9-bracketed-identifiers)
+  - [10. Ignore Directives](#10-ignore-directives)
+  - [11. Comment Formatting](#11-comment-formatting)
+  - [12. DDL & Transactions](#12-ddl--transactions)
+- [Settings](#settings)
+- [What's New](#whats-new)
+- [Troubleshooting & Feedback](#troubleshooting--feedback)
+- [License](#license)
 
-1. Open **Extensions** in VS Code (`Ctrl+Shift+X` or `Cmd+Shift+X`).
-2. Search for `Clean T-SQL Formatter` or `clean-tsql-formatter`.
+---
+
+## Install & Usage
+
+1. Open **Extensions** in Visual Studio Code (`Ctrl+Shift+X` on Windows/Linux, `Cmd+Shift+X` on macOS).
+2. Search for **Clean T-SQL Formatter** (`JMatos1221.clean-tsql-formatter`).
 3. Click **Install**.
 
-The extension activates automatically when you open a `.sql` file.
-
----
-
-## Features
-
-- **Full T-SQL Statement Coverage**:
-  - **DML**: `SELECT`, `SELECT ... INTO #TargetTable` (with `INTO` on its own line beneath column projections), `INSERT` / `INSERT INTO` (including cleanly aligned single-row and multi-row `VALUES` lists, `INSERT ... SELECT`, and `INSERT ... EXEC`), `UPDATE`, `DELETE`, `TOP (n) [PERCENT] [WITH TIES]` across DML statements without fragmentation, dedicated `OUTPUT ... INTO` line formatting across statements, and full clause formatting for `MERGE` (`USING`, `ON`, `WHEN MATCHED THEN`, `WHEN NOT MATCHED [BY TARGET|BY SOURCE] THEN`, `OUTPUT`).
-  - **Table Sources & Joins**: Supports standard joins (`INNER`, `LEFT`, `RIGHT`, `FULL`, `CROSS`), `CROSS APPLY` / `OUTER APPLY`, derived table value constructors (`FROM (VALUES (...), (...)) AS t(cols)`), ANSI comma joins (`FROM t1, t2`), multi-condition joins with indented `AND` / `OR` lines beneath `ON`, `PIVOT` and `UNPIVOT`, `TABLESAMPLE`, and table hints (`WITH (NOLOCK)`).
-  - **Table-Valued & Rowset Functions**: Native support for built-in and user-defined TVFs (`STRING_SPLIT`, `GENERATE_SERIES`, `OPENJSON`, `OPENROWSET`, `OPENQUERY`, `OPENDATASOURCE`, `OPENXML`, `dbo.fn_GetUsers(...)`) in `FROM` and `JOIN` clauses.
-  - **DDL**: `CREATE TABLE` (column constraints, `IDENTITY(seed, increment)`, computed columns), `CREATE OR ALTER PROCEDURE / VIEW / FUNCTION`, `DROP TABLE IF EXISTS` (and all object variants), `ALTER TABLE` (including `ALTER COLUMN`, `ADD CONSTRAINT`, `DROP CONSTRAINT`), and `CREATE INDEX` (with `INCLUDE`, `WHERE`, and `WITH (...)` index options).
-  - **Expressions & Control Flow**: CTEs (`WITH ... AS`) including explicit column projection lists (`WITH cte (c1, c2) AS (...)`), subqueries, `CASE` expressions, window functions (`OVER`, `PARTITION BY`, `ROWS/RANGE/GROUPS`, `WINDOW`), `IF ... ELSE`, `BEGIN ... END`, `BEGIN TRY ... END CATCH`, transactions (`BEGIN TRAN`, `SAVE TRAN`, `COMMIT WORK`), cursors (`DECLARE cur CURSOR FOR SELECT`), table variables (`DECLARE @tbl TABLE (...)` / `DECLARE [@tbl] TABLE (...)`), and `GO` batches.
-  - **Modern T-SQL & Vector Extensions**: SQL Server 2022 & 2025 vector data types and functions (`VECTOR(1536)`, `VECTOR_DISTANCE`, `VECTOR_NORM`), `APPROX_PERCENTILE_CONT`, `APPROX_PERCENTILE_DISC`, `GREATEST`, `LEAST`, `DATETRUNC`, `DATE_BUCKET`, `GENERATE_SERIES`, `JSON_PATH_EXISTS`, and `APPROX_COUNT_DISTINCT`.
-  - **Robust Lexing**: Supports Unicode / international identifiers (`código`, `preço`), compound assignment operators (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `^=`, `|=`), HierarchyID / CLR scope resolution operator (`::`), hexadecimal literals (`0x...`), scientific notation (`1e5`), nested block comments (`/* ... /* ... */ ... */`), and bracketed identifiers with escaped brackets (`[Table]]Name]`).
-- **Consistent Multi-Row `VALUES` & Line Wrapping**: Places `VALUES` on its own line and aligns every row tuple `( ... )` at the same indentation level beneath `VALUES` (even across 100+ rows). Long lines that wrap multiple times via `maxLineLength` maintain a steady continuation indent relative to the statement's base indent without stair-stepping.
-- **Strict & Clean Comment Formatting**: Preserves single-line (`--`) and multi-line (`/* */`) comments, formatting comment runs with precise spacing rules.
-- **Document & Selection Formatting**: Format an entire SQL document or format only the selected SQL statements.
-- **Asynchronous, Non-Blocking Pipeline**: Formats large documents and complex batches without freezing the VS Code editor UI. Cooperatively yields to the Node.js event loop across tokenization (`tokenizeAsync`), multi-word keyword merging (`mergeMultiWordKeywordsAsync`), statement parsing, and nested execution blocks (`BEGIN ... END`, `BEGIN TRY ... END TRY`, `IF ... ELSE`, `WHILE`). Promptly honors VS Code cancellation tokens (e.g., when continuing to type while formatting).
-- **High-Performance Architecture**: Employs zero-copy token lookahead with in-place token tombstoning (eliminating $O(N^2)$ overhead on large files), greedy longest-match multi-word tokenization, zero-allocation indentation caching, bracketed identifier bypass, and direct line-range calculation in VS Code to avoid duplicate full-text buffer allocations.
-- **Customizable Casing & Style Options**: Configure indentation size (`indentSize`, 1–8 spaces), keyword casing (`UPPER`, `lower`, `preserve`), identifier casing, bracketed identifiers (`[TableName]`), line wrapping lengths, clause breaks (including multi-condition join `AND`/`OR` formatting), and blank line spacing between queries.
-- **VS Code Format-on-Save Support**: Seamless integration with `editor.formatOnSave`.
-
----
-
-## Comment Formatting Rules
-
-Clean T-SQL Formatter enforces consistent whitespace rules for comments to ensure high readability:
-
-- **Single-Line Comments (`--`)**:
-  - Always placed on their own line (never sharing a line with SQL code) with a blank line **before** the comment (or the first comment in a sequential run), unless it is at the very beginning of the document or already preceded by a blank line.
-  - Sequential `--` comments are kept on consecutive lines without blank lines in between.
-  - **No blank line after** single-line comments — the last comment in a run stands directly above the line of code it describes.
-- **Multi-Line / Block Comments (`/* ... */`)**:
-  - Always formatted with a blank line **before** the block comment, and the following line of code is placed **directly after** the closing `*/` line (no blank line after).
-  - Correctly tracks nested block comments (`/* outer /* inner */ still comment */`).
-
----
-
-## Format SQL
+The extension activates automatically on SQL files, untitled SQL tabs, SQL notebook cells, virtual workspaces, and diff editors.
 
 ### Format a Document
 
-1. Open any `.sql` file.
-2. Right-click in the editor and select **Format Document**, or use the shortcut (`Shift+Alt+F` on Windows/Linux, `Shift+Option+F` on macOS).
+Open any `.sql` file, right-click in the editor, and choose **Format Document** (`Shift+Alt+F` on Windows/Linux, `Shift+Option+F` on macOS).
 
-To format automatically on save, add the following to your VS Code settings:
+To make Clean T-SQL Formatter your default SQL formatter and format automatically on save, add this to your VS Code `settings.json`:
 
 ```json
 "[sql]": {
@@ -121,69 +78,32 @@ To format automatically on save, add the following to your VS Code settings:
 
 ### Format a Selection
 
-Select one or more complete T-SQL statements, right-click, and select **Format Selection** (`Ctrl+K Ctrl+F` / `Cmd+K Cmd+F`). Only the selected text will be formatted; non-selected code remains untouched.
+Select one or more T-SQL statements, right-click, and choose **Format Selection** (`Ctrl+K Ctrl+F` / `Cmd+K Cmd+F`). Selection formatting preserves your existing indentation level and leaves the rest of the file untouched.
 
 ---
 
-## Settings
+## Features
 
-Customize extension behavior in VS Code Settings (`Ctrl+,` or `Cmd+,`) by searching for `tsqlFormatter`:
-
-| Setting                               | Type      | Default      | Description                                                                                                                                                           |
-| :------------------------------------ | :-------- | :----------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tsqlFormatter.breakOnKeywords`       | `boolean` | `true`       | Break into a new line for clause keywords like `WHERE`, `JOIN` and multi-condition joins (`AND`, `OR` indented under `ON`).                                           |
-| `tsqlFormatter.keywordCase`           | `string`  | `"preserve"` | Keyword casing mode (`"upper"`, `"lower"`, or `"preserve"`).                                                                                                          |
-| `tsqlFormatter.identifierCase`        | `string`  | `"preserve"` | Identifier casing mode for database/schema/table/column names (`"upper"`, `"lower"`, or `"preserve"`).                                                                |
-| `tsqlFormatter.indentSize`            | `number`  | `4`          | Number of spaces per indentation level (minimum: 1, maximum: 8). Automatically inherits VS Code editor tab size when omitted.                                         |
-| `tsqlFormatter.useBrackets`           | `boolean` | `false`      | Wrap table/column identifiers in square brackets (e.g., `[TableName]`). Variables (`@var`, `@@sysvar`) and temp tables (`#temp`, `##global`) are **never** bracketed. |
-| `tsqlFormatter.linesBetweenQueries`   | `number`  | `2`          | Number of empty lines between top-level SQL statements.                                                                                                               |
-| `tsqlFormatter.linesBetweenVariables` | `number`  | `0`          | Number of empty lines between consecutive variable declarations (`DECLARE`) or assignments (`SET @var = ...`).                                                        |
-| `tsqlFormatter.useMaxLineLength`      | `boolean` | `true`       | Enable line length wrapping.                                                                                                                                          |
-| `tsqlFormatter.maxLineLength`         | `number`  | `100`        | Maximum line length before wrapping long expressions onto consistently indented continuation lines.                                                                   |
-
-Example `.vscode/settings.json`:
-
-```json
-{
-  "tsqlFormatter.keywordCase": "upper",
-  "tsqlFormatter.identifierCase": "preserve",
-  "tsqlFormatter.indentSize": 4,
-  "tsqlFormatter.useBrackets": false,
-  "tsqlFormatter.linesBetweenQueries": 2,
-  "tsqlFormatter.linesBetweenVariables": 0
-}
-```
+- **Comprehensive T-SQL Coverage**:
+  - **Queries & Joins**: `SELECT`, `SELECT ... INTO`, `TOP (n) [PERCENT] [WITH TIES]`, `INNER` / `LEFT` / `RIGHT` / `FULL` / `CROSS JOIN`, `CROSS APPLY` / `OUTER APPLY`, derived `(VALUES ...)` tables, `PIVOT` / `UNPIVOT`, `TABLESAMPLE`, `GROUP BY`, `HAVING`, `ORDER BY`, `OFFSET ... FETCH`, `WINDOW`, `OPTION`, and `FOR XML` / `FOR JSON` / `FOR BROWSE`.
+  - **DML & CTEs**: `INSERT ... VALUES` (with clean multi-row alignment), `INSERT ... SELECT`, `INSERT ... EXEC`, single-line or multi-line `UPDATE ... SET`, `DELETE`, `OUTPUT ... INTO`, `MERGE` (`WHEN MATCHED`, `WHEN NOT MATCHED [BY TARGET|BY SOURCE]`), and CTEs (`WITH ... AS`, including defensive `;WITH` and explicit column lists).
+  - **DDL & Control Flow**: `CREATE TABLE`, `CREATE OR ALTER PROCEDURE / VIEW / FUNCTION`, `DROP ... IF EXISTS`, `ALTER TABLE`, `CREATE INDEX`, `IF ... ELSE`, `WHILE`, `BEGIN ... END`, `BEGIN TRY ... END CATCH`, transactions (`BEGIN TRAN`, `SAVE TRAN`, `COMMIT WORK`), `DECLARE cur CURSOR`, `DECLARE @tbl TABLE`, `GOTO` labels, and `GO` batches.
+- **SQL Server 2022 & 2025 Ready**: Supports `VECTOR(n)`, `VECTOR_DISTANCE`, `VECTOR_NORM`, `||` / `||=` concatenation operators, `APPROX_PERCENTILE_CONT`, `APPROX_PERCENTILE_DISC`, `GREATEST`, `LEAST`, `DATETRUNC`, `DATE_BUCKET`, `GENERATE_SERIES`, and `JSON_PATH_EXISTS`.
+- **Safe with Real-World T-SQL Syntax**:
+  - Preserves exact casing on case-sensitive XML methods (`.value()`, `.query()`, `.exist()`, `.nodes()`, `.modify()`) and `::` CLR methods (such as `HIERARCHYID::Parse()`).
+  - Keeps unary signs attached (`-1`, `-@var`), `BETWEEN ... AND ...` inline, schema-qualified UDF calls compact (`dbo.CalcTax(...)`), escaped identifiers intact (`[Table]]Name]`, `"Col""Name"`), Unicode identifiers (`código`, `preço`), nested block comments (`/* ... /* ... */ ... */`), hex literals (`0x...`), and scientific notation (`1e5`).
+- **Flexible Code Style**: Configure keyword and identifier casing, spaces or tabs (`useTabs`, or inherit editor settings), trailing or leading commas (`commaStyle`), inline or multi-line `CASE` (`caseStyle`), optional `[brackets]` (never applied to `@variables`, `#temp` tables, XML methods, or `::` methods), line wrapping, and statement spacing.
+- **Ignore Directives**: Wrap custom-aligned SQL in `-- tsql-formatter-disable` / `-- tsql-formatter-enable` (or `/* tsql-formatter-disable */` / `/* tsql-formatter-enable */`) to keep it verbatim.
+- **Clean Comment Rules**: Places `--` and `/* ... */` comments on dedicated lines directly above the code they describe, with a blank line before each comment block and no stray blank line after it.
+- **Non-Blocking & Editor-Friendly**: Formats large SQL scripts asynchronously with cancellation support, skips unnecessary edits on already-formatted `CRLF` and `LF` files, and works on VS Code **1.85+**.
 
 ---
 
-## Examples
+## Examples (Before & After)
 
-### Basic Query
+All examples below use default settings with `tsqlFormatter.keywordCase: "upper"` unless noted otherwise.
 
-**Before:**
-
-```sql
-select id, name, email from dbo.users where is_active=1 and created_at >= '2025-01-01' order by name
-```
-
-**After (with `keywordCase: "upper"`):**
-
-```sql
-SELECT
-    id,
-    name,
-    email
-FROM dbo.users
-WHERE is_active = 1
-  AND created_at >= '2025-01-01'
-ORDER BY name;
-```
-
----
-
-### `SELECT ... INTO` & `TOP (n) PERCENT WITH TIES`
-
-`SELECT ... INTO` formats the target destination table on its own line below the projected column list. `TOP (n) PERCENT WITH TIES` preserves expressions, percentages, and ties without breaking column projections:
+### 1. `SELECT ... INTO` & `TOP (n) PERCENT WITH TIES`
 
 **Before:**
 
@@ -206,7 +126,7 @@ ORDER BY score DESC;
 
 ---
 
-### Multi-Row `INSERT ... VALUES` & Table Value Constructors
+### 2. Multi-Row `INSERT ... VALUES` & Table Value Constructors
 
 **Before:**
 
@@ -224,7 +144,13 @@ VALUES
     (3, 'charlie', 'charlie@example.com');
 ```
 
-Derived `(VALUES ...)` table value constructors in `FROM` / `APPLY` clauses are formatted with the same row alignment:
+**Before (derived table constructor):**
+
+```sql
+select * from (values (1, 'A'), (2, 'B')) as t(id, code);
+```
+
+**After:**
 
 ```sql
 SELECT
@@ -238,87 +164,72 @@ FROM (
 
 ---
 
-### DML Statements with `OUTPUT ... INTO`
+### 3. Multi-Column `UPDATE ... SET`, `BETWEEN ... AND ...` & `HAVING`
 
-`OUTPUT ... INTO` clauses are formatted onto dedicated lines across `INSERT`, `UPDATE`, `DELETE`, and `MERGE` operations, preserving clean statement flow without crowding:
+**Before:**
+
+```sql
+update dbo.Orders set Status = 'Archived', UpdatedAt = sysutcdatetime() where CreatedAt between '2025-01-01' and '2025-12-31' and TotalAmount > 0;
+select CustomerId, count(*) as OrderCount from dbo.Orders group by CustomerId having count(*) > 5 and sum(TotalAmount) > 1000;
+```
+
+**After:**
+
+```sql
+UPDATE dbo.Orders
+SET
+    Status = 'Archived',
+    UpdatedAt = SYSUTCDATETIME()
+WHERE CreatedAt BETWEEN '2025-01-01' AND '2025-12-31'
+  AND TotalAmount > 0;
+
+
+SELECT
+    CustomerId,
+    COUNT(*) AS OrderCount
+FROM dbo.Orders
+GROUP BY CustomerId
+HAVING COUNT(*) > 5
+   AND SUM(TotalAmount) > 1000;
+```
+
+---
+
+### 4. DML Statements with `OUTPUT ... INTO`
+
+**Before:**
+
+```sql
+update top (5) dbo.Users set status = 'inactive' output inserted.id, deleted.status, inserted.status into @StatusAudit where last_login < dateadd(year, -1, getdate());
+```
+
+**After:**
 
 ```sql
 UPDATE TOP (5) dbo.Users
 SET status = 'inactive'
 OUTPUT inserted.id, deleted.status, inserted.status INTO @StatusAudit
 WHERE last_login < DATEADD(year, -1, GETDATE());
-
-DELETE TOP (10) FROM dbo.AuditLogs
-OUTPUT deleted.id, deleted.created_at INTO @PurgedLogs
-WHERE created_at < '2025-01-01';
-
-INSERT INTO dbo.ArchiveLogs (entry_id, payload)
-OUTPUT inserted.id, inserted.entry_id INTO @InsertedRows
-VALUES
-    (1, 'payload_a'),
-    (2, 'payload_b');
 ```
 
 ---
 
-### Table Variables, Cursors & CTE Column Projections
+### 5. CTEs (`;WITH`), Subqueries & Table-Valued Functions
 
-Format table variable schemas, cursor declarations, and common table expressions with explicit column projection lists:
+**Before:**
 
 ```sql
-DECLARE @TempUsers TABLE (
-    id INT NOT NULL,
-    name VARCHAR(50) NULL,
-    created_at DATETIME2(7) NOT NULL
-);
-
-DECLARE user_cursor CURSOR FOR
-SELECT
-    id,
-    name
-FROM dbo.Users;
-
-WITH RankedOrders (order_id, customer_id, ranking) AS (
-    SELECT
-        order_id,
-        customer_id,
-        ROW_NUMBER() OVER(PARTITION BY customer_id ORDER BY order_date DESC)
-    FROM dbo.Orders
-)
-SELECT
-    order_id,
-    customer_id,
-    ranking
-FROM RankedOrders
-WHERE ranking <= 3;
+;with ActiveUsers (user_id, email, tags) as (select user_id, email, tags from dbo.users where status = 'ACTIVE') select u.user_id, u.email, s.value as tag from ActiveUsers as u cross apply string_split(u.tags, ',') as s where u.user_id in (select user_id from dbo.orders where total_amount > 100);
 ```
 
----
-
-### Multi-Condition Joins
-
-When `breakOnKeywords: true` is enabled, compound join conditions split `AND` / `OR` keywords onto their own aligned lines indented beneath `ON`:
+**After:**
 
 ```sql
-SELECT
-    a.id,
-    b.name
-FROM dbo.TableA a
-INNER JOIN dbo.TableB b
-    ON a.id = b.id
-    AND a.tenant_id = b.tenant_id
-    OR a.is_admin = 1;
-```
-
----
-
-### Subqueries, CTEs & Table-Valued Functions
-
-```sql
-WITH ActiveUsers AS (
+;WITH ActiveUsers (user_id, email, tags) AS (
     SELECT
         user_id,
-        email
+        email,
+        tags
     FROM dbo.users
     WHERE status = 'ACTIVE'
 )
@@ -338,7 +249,41 @@ WHERE u.user_id IN (
 
 ---
 
-### MERGE Statement
+### 6. Table Variables & Cursors
+
+**Before:**
+
+```sql
+declare @TempUsers table (id int not null, name varchar(50) null, created_at datetime2(7) not null);
+declare user_cursor cursor for select id, name from dbo.Users;
+```
+
+**After:**
+
+```sql
+DECLARE @TempUsers TABLE (
+    id INT NOT NULL,
+    name VARCHAR(50) NULL,
+    created_at DATETIME2(7) NOT NULL
+);
+DECLARE user_cursor CURSOR FOR
+SELECT
+    id,
+    name
+FROM dbo.Users;
+```
+
+---
+
+### 7. `MERGE` Statements
+
+**Before:**
+
+```sql
+merge into dbo.TargetTable as target using dbo.SourceTable as source on target.ID = source.ID when matched and source.Val <> target.Val then update set target.Val = source.Val, target.Updated = getdate() when not matched by target then insert (ID, Val) values (source.ID, source.Val) when not matched by source then delete output $action, inserted.*, deleted.*;
+```
+
+**After:**
 
 ```sql
 MERGE INTO dbo.TargetTable AS target
@@ -356,22 +301,104 @@ OUTPUT $action, inserted.*, deleted.*;
 
 ---
 
-### Comment Formatting
+### 8. Leading Commas & Multi-Line `CASE`
 
-**Input:**
+**Before:**
 
 ```sql
-SELECT 1;
--- first comment
--- second comment
-SELECT id,
--- comment before column
-name FROM users;
-/* block comment */
-SELECT 2;
+select id, case status when 1 then 'Active' when 2 then 'Pending' else 'Inactive' end as status_label, email from dbo.Users where is_deleted = 0;
 ```
 
-**Output:**
+**After (`commaStyle: "leading"`, `caseStyle: "multiline"`):**
+
+```sql
+SELECT
+    id
+    , CASE status
+        WHEN 1 THEN 'Active'
+        WHEN 2 THEN 'Pending'
+        ELSE 'Inactive'
+    END AS status_label
+    , email
+FROM dbo.Users
+WHERE is_deleted = 0;
+```
+
+---
+
+### 9. Bracketed Identifiers
+
+**Before:**
+
+```sql
+select id, @var, #temp from dbo.Users where active = 1;
+```
+
+**After (`useBrackets: true`):**
+
+```sql
+SELECT
+    [id],
+    @var,
+    #temp
+FROM [dbo].[Users]
+WHERE [active] = 1;
+```
+
+---
+
+### 10. Ignore Directives
+
+**Before:**
+
+```sql
+select id, name from dbo.Users where active = 1;
+-- tsql-formatter-disable
+SELECT   id,    name,    email
+FROM     dbo.CustomAlignedMatrix;
+-- tsql-formatter-enable
+select count(*) from dbo.Orders;
+```
+
+**After:**
+
+```sql
+SELECT
+    id,
+    name
+FROM dbo.Users
+WHERE active = 1;
+
+-- tsql-formatter-disable
+SELECT   id,    name,    email
+FROM     dbo.CustomAlignedMatrix;
+-- tsql-formatter-enable
+
+SELECT
+    COUNT(*)
+FROM dbo.Orders;
+```
+
+---
+
+### 11. Comment Formatting
+
+Single-line (`--`) and block (`/* ... */`) comments are placed on their own lines with a blank line before each comment run (or block comment) and no blank line between a comment and the code it describes.
+
+**Before:**
+
+```sql
+select 1;
+-- first comment
+-- second comment
+select id,
+-- comment before column
+name from users;
+/* block comment */
+select 2;
+```
+
+**After:**
 
 ```sql
 SELECT
@@ -393,96 +420,121 @@ SELECT
 
 ---
 
-### Modern DDL & Indexes
+### 12. DDL & Transactions
+
+**Before (tables & indexes):**
+
+```sql
+create table dbo.Orders (OrderID int identity(1, 1) not null, CustomerID int not null, TotalAmount decimal(18, 2) not null, constraint PK_Orders primary key clustered (OrderID asc));
+create index IX_Orders_Cust on dbo.Orders (CustomerID asc) with (data_compression = page);
+```
+
+**After:**
 
 ```sql
 CREATE TABLE dbo.Orders (
     OrderID INT IDENTITY(1, 1) NOT NULL,
     CustomerID INT NOT NULL,
-    OrderDate DATETIME2(7) DEFAULT SYSUTCDATETIME() NOT NULL,
     TotalAmount DECIMAL(18, 2) NOT NULL,
-    TaxAmount AS (TotalAmount * 0.1) PERSISTED,
-    CONSTRAINT PK_Orders PRIMARY KEY CLUSTERED (OrderID ASC),
-    CONSTRAINT FK_Orders_Customers FOREIGN KEY (CustomerID) REFERENCES dbo.Customers (CustomerID) ON DELETE CASCADE
+    CONSTRAINT PK_Orders PRIMARY KEY CLUSTERED (OrderID ASC)
 );
 
-CREATE UNIQUE NONCLUSTERED INDEX IX_Orders_CustomerDate ON dbo.Orders (CustomerID ASC, OrderDate DESC)
-INCLUDE (TotalAmount)
-WHERE TotalAmount > 0
-WITH (DATA_COMPRESSION = PAGE, FILLFACTOR = 80, ONLINE = ON);
 
-ALTER TABLE dbo.Orders ALTER COLUMN TotalAmount DECIMAL(19, 4) NOT NULL;
+CREATE INDEX IX_Orders_Cust ON dbo.Orders (CustomerID ASC) WITH (DATA_COMPRESSION = PAGE);
 ```
 
----
-
-### Transactions & Stored Procedures
+**Before (transactions & control flow):**
 
 ```sql
-CREATE OR ALTER PROCEDURE dbo.GetCustomerOrders
-    @CustomerId INT
-AS
-BEGIN
-    SET NOCOUNT ON;
+begin tran;
+save tran SavePoint1;
+if exists (select 1 from dbo.Users where active = 0)
+begin
+    delete from dbo.Users where active = 0;
+end
+commit work;
+```
 
-    BEGIN TRAN;
+**After:**
 
-    SAVE TRAN SavePoint1;
+```sql
+BEGIN TRAN;
 
-    DROP TABLE IF EXISTS #TempOrders;
 
+SAVE TRAN SavePoint1;
+
+
+IF EXISTS (
     SELECT
-        order_id,
-        order_date
-    FROM dbo.orders
-    WHERE customer_id = @CustomerId;
+        1
+    FROM dbo.Users
+    WHERE active = 0
+)
+BEGIN
+    DELETE FROM dbo.Users
+    WHERE active = 0;
+END
 
-    COMMIT WORK;
-END;
+
+COMMIT WORK;
 ```
 
 ---
 
-## Troubleshooting
+## Settings
 
-- **Undo Changes**: Use VS Code's **Undo** (`Ctrl+Z` / `Cmd+Z`) if formatting is not desired for a specific file.
-- **Selection Formatting**: Select full, complete SQL statements when running **Format Selection** for best results.
-- **Variables & Temp Tables**: `useBrackets` ignores variables (`@var`, `@@sysvar`) and temp tables (`#temp`, `##global`) per T-SQL syntax standard.
-- **Output Channel**: If an error occurs, check **Output** -> **TSQL Formatter** in VS Code for details.
-- **Issues & Contributions**: Report issues or request features at [GitHub Issues](https://github.com/JMatos1221/tsql-formatter/issues).
+Open VS Code Settings (`Ctrl+,` / `Cmd+,`) and search for `tsqlFormatter`:
+
+| Setting                               | Type      | Default      | Description                                                                                                                           |
+| :------------------------------------ | :-------- | :----------- | :------------------------------------------------------------------------------------------------------------------------------------ |
+| `tsqlFormatter.keywordCase`           | `string`  | `"preserve"` | Keyword casing mode (`"upper"`, `"lower"`, or `"preserve"`).                                                                          |
+| `tsqlFormatter.identifierCase`        | `string`  | `"preserve"` | Identifier casing mode for database/schema/table/column names (`"upper"`, `"lower"`, or `"preserve"`).                                |
+| `tsqlFormatter.indentSize`            | `number`  | `4`          | Spaces per indentation level (`1`–`8`). Inherits VS Code's editor `tabSize` when not explicitly set.                                  |
+| `tsqlFormatter.useTabs`               | `boolean` | `false`      | Use tabs instead of spaces for indentation. Inherits VS Code's `editor.insertSpaces` when not explicitly set.                         |
+| `tsqlFormatter.useBrackets`           | `boolean` | `false`      | Wrap identifiers in square brackets (`[TableName]`). Never brackets variables (`@var`, `@@sysvar`), `#temp` tables, or XML/CLR calls. |
+| `tsqlFormatter.breakOnKeywords`       | `boolean` | `true`       | Break onto new lines for `WHERE`, `HAVING`, `JOIN`, and compound `AND` / `OR` conditions.                                             |
+| `tsqlFormatter.commaStyle`            | `string`  | `"trailing"` | Place commas at the end of lines (`"trailing"`) or at the start of continuation lines (`"leading"`).                                  |
+| `tsqlFormatter.caseStyle`             | `string`  | `"inline"`   | Format `CASE` expressions `"inline"` or across multiple indented lines (`"multiline"`).                                               |
+| `tsqlFormatter.useMaxLineLength`      | `boolean` | `true`       | Wrap lines that exceed `maxLineLength` onto a continuation line.                                                                      |
+| `tsqlFormatter.maxLineLength`         | `number`  | `100`        | Maximum line length before wrapping (minimum `20`).                                                                                   |
+| `tsqlFormatter.linesBetweenQueries`   | `number`  | `2`          | Empty lines between top-level SQL statements.                                                                                         |
+| `tsqlFormatter.linesBetweenVariables` | `number`  | `0`          | Empty lines between consecutive `DECLARE` or `SET @var = ...` statements.                                                             |
+
+Example `.vscode/settings.json`:
+
+```json
+{
+  "tsqlFormatter.keywordCase": "upper",
+  "tsqlFormatter.identifierCase": "preserve",
+  "tsqlFormatter.indentSize": 4,
+  "tsqlFormatter.useTabs": false,
+  "tsqlFormatter.commaStyle": "trailing",
+  "tsqlFormatter.caseStyle": "inline",
+  "tsqlFormatter.useBrackets": false,
+  "tsqlFormatter.breakOnKeywords": true,
+  "tsqlFormatter.linesBetweenQueries": 2,
+  "tsqlFormatter.linesBetweenVariables": 0
+}
+```
 
 ---
 
-## Development & Contributing
+## What's New
 
-### Project Structure
+- **T-SQL Correctness Fixes**: Preserves case-sensitive XML methods (`.value()`, `.query()`, `.exist()`, `.nodes()`, `.modify()`), `::` CLR methods, SQL Server 2025 `||` and `||=` concatenation operators, escaped `"col""name"` identifiers, unary `+`/`-` signs, `BETWEEN ... AND ...` conditions, schema-qualified UDF calls, `1..10` ranges, and `GOTO` labels.
+- **New Style Options**: Added `useTabs`, `commaStyle` (`"trailing"` / `"leading"`), `caseStyle` (`"inline"` / `"multiline"`), multi-line `UPDATE ... SET`, `HAVING` `AND`/`OR` line breaking, defensive `;WITH` preservation, and `-- tsql-formatter-disable` / `-- tsql-formatter-enable` ignore directives.
+- **Better VS Code Integration**: Properly skips edits on already-formatted `CRLF` files, preserves indentation and trailing newlines during **Format Selection**, inherits editor `tabSize` and `insertSpaces` when unset, activates across all SQL editors (including notebooks and virtual workspaces), and supports VS Code **1.85+**.
 
-- `src/extension.ts` — VS Code extension activation and formatting provider registration.
-- `src/provider.ts` — `DocumentFormattingEditProvider` and `DocumentRangeFormattingEditProvider` implementation, configuration loading, and output logging.
-- `src/formatter.ts` — Synchronous (`formatTsql`) and asynchronous (`formatTsqlAsync`) SQL formatting engine (`SqlFormatter`).
-- `src/tokenizer.ts` — Lexer (`tokenize`, `tokenizeAsync`) and greedy multi-word keyword combiner (`mergeMultiWordKeywords`, `mergeMultiWordKeywordsAsync`).
-- `src/keywords.ts` — T-SQL reserved keywords, multi-word keyword trie definitions, built-in functions, and parameterized data types.
+---
 
-### Build & Test
+## Troubleshooting & Feedback
 
-To build and run tests locally:
-
-```pwsh
-# Install dependencies
-npm install
-
-# Compile TypeScript
-npm run compile
-
-# Run full test suite
-npm test
-
-# Watch mode during development
-npm run watch
-```
+- **Undo**: Press `Ctrl+Z` / `Cmd+Z` to revert any formatting change.
+- **Output Logs**: If formatting fails or behaves unexpectedly, open **Output** → **TSQL Formatter** in VS Code for details.
+- **Issues & Feature Requests**: Report bugs or suggest improvements on [GitHub Issues](https://github.com/JMatos1221/tsql-formatter/issues).
 
 ---
 
 ## License
 
-[MIT License](LICENSE)
+[MIT License](https://github.com/JMatos1221/tsql-formatter/blob/main/LICENSE)

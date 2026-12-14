@@ -1005,3 +1005,17 @@ export const JOIN_START_KEYWORDS = new Set([
   'CROSS APPLY',
   'OUTER APPLY',
 ]);
+
+// Case-sensitive XML data type methods in SQL Server
+export const XML_METHODS = new Set(['VALUE', 'QUERY', 'EXIST', 'NODES', 'MODIFY']);
+
+// Keywords that evaluate to scalar values (used to distinguish binary vs unary +/-)
+export const VALUE_KEYWORDS = new Set([
+  'NULL',
+  'CURRENT_TIMESTAMP',
+  'CURRENT_DATE',
+  'CURRENT_TIME',
+  'CURRENT_USER',
+  'SESSION_USER',
+  'SYSTEM_USER',
+]);

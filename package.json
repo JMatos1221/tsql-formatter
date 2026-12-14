@@ -2,7 +2,7 @@
   "name": "clean-tsql-formatter",
   "displayName": "Clean T-SQL Formatter",
   "description": "A VS Code formatter extension for T-SQL.",
-  "version": "1.5.6",
+  "version": "1.6.0",
   "icon": "icon.png",
   "license": "MIT",
   "publisher": "JMatos1221",
@@ -22,7 +22,7 @@
     "extension"
   ],
   "engines": {
-    "vscode": "^1.146.0"
+    "vscode": "^1.85.0"
   },
   "categories": [
     "Formatters"
@@ -65,6 +65,12 @@
           "order": 25,
           "description": "Number of spaces per indentation level."
         },
+        "tsqlFormatter.useTabs": {
+          "type": "boolean",
+          "default": false,
+          "order": 26,
+          "description": "Use tabs instead of spaces for indentation. When omitted, inherits VS Code's editor.insertSpaces setting."
+        },
         "tsqlFormatter.useBrackets": {
           "type": "boolean",
           "default": false,
@@ -76,6 +82,26 @@
           "default": true,
           "order": 40,
           "description": "Break into a new line for keywords like WHERE, AND, OR, JOIN."
+        },
+        "tsqlFormatter.commaStyle": {
+          "type": "string",
+          "enum": [
+            "trailing",
+            "leading"
+          ],
+          "default": "trailing",
+          "order": 45,
+          "description": "Place commas at the end of lines (trailing) or at the start of continuation lines (leading) in multi-line lists."
+        },
+        "tsqlFormatter.caseStyle": {
+          "type": "string",
+          "enum": [
+            "inline",
+            "multiline"
+          ],
+          "default": "inline",
+          "order": 46,
+          "description": "Format CASE expressions inline or across multiple indented lines."
         },
         "tsqlFormatter.useMaxLineLength": {
           "type": "boolean",
@@ -108,14 +134,15 @@
     }
   },
   "scripts": {
+    "vscode:prepublish": "npm run compile",
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "test": "node scratch/run_tests.js && node scratch/test_new_features.js && node scratch/test_async_cancellation.js",
+    "test": "node scratch/run_tests.js && node scratch/test_new_features.js && node scratch/test_async_cancellation.js && node scratch/test_improvements.js && node scratch/test_provider.js",
     "prepare": "npm run compile"
   },
   "devDependencies": {
-    "@types/node": "26.6.11",
-    "@types/vscode": "^1.146.0",
+    "@types/node": "26.6.12",
+    "@types/vscode": "^1.85.0",
     "typescript": "7.0.2"
   }
 }

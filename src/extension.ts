@@ -2,10 +2,7 @@ import * as vscode from 'vscode';
 import { TsqlFormattingProvider, getOutputChannel } from './provider';
 
 export function activate(context: vscode.ExtensionContext): void {
-  const selector: vscode.DocumentSelector = [
-    { language: 'sql', scheme: 'file' },
-    { language: 'sql', scheme: 'untitled' },
-  ];
+  const selector: vscode.DocumentSelector = [{ language: 'sql' }];
   const formatter = new TsqlFormattingProvider();
 
   context.subscriptions.push(
